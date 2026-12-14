@@ -1,0 +1,36 @@
+{
+    "name": "ipfly/ipfly",
+    "description": "Official IPFly PHP SDK for IPv4 and IPv6 geolocation, caching and parallel batch lookups.",
+    "type": "library",
+    "keywords": [
+        "ipfly",
+        "geolocation",
+        "geoip",
+        "ipv4",
+        "ipv6"
+    ],
+    "homepage": "https://ipfly.world/sdk/php",
+    "license": "MIT",
+    "support": {
+        "issues": "https://github.com/ipflyworld/geolocation-php/issues",
+        "source": "https://github.com/ipflyworld/geolocation-php",
+        "docs": "https://ipfly.world/sdk/php"
+    },
+    "require": {
+        "php": "^7.4 || ^8.0",
+        "ext-json": "*",
+        "ext-filter": "*"
+    },
+    "suggest": {
+        "ext-curl": "Enables concurrent lookups with curl_multi and precise timeouts.",
+        "ext-apcu": "Enables shared APCu response caching."
+    },
+    "autoload": {
+        "files": [
+            "ipfly_sdk.php"
+        ]
+    },
+    "scripts": {
+        "test": "@php tests/run.php"
+    }
+}

@@ -20,28 +20,19 @@ This client is meant to run **server-side** — in a web backend, a CLI script, 
 
 ## Installation
 
-No Composer package is published — copy `ipfly_sdk.php` into your project.
+Install [ipfly/ipfly](https://packagist.org/packages/ipfly/ipfly) from your project directory.
 
 ```bash
-# from your project root
-curl -O https://ipfly.world/libs/php-sdk/ipfly_sdk
+composer require ipfly/ipfly
 ```
 
-```php
-<?php
-require_once __DIR__ . '/ipfly_sdk.php';
+Set `IPFLY_TOKEN` in your server environment with a key from the [IPFly dashboard](https://ipfly.world/billing/panel). Keep it out of source control. See the [PHP SDK guide](https://ipfly.world/sdk/php) for more examples.
 
-use IPFly\IPFlyClient;
-use IPFly\IPFlyException;
-
-$client = new IPFlyClient('YOUR_TOKEN');
-```
-
-> If you *do* use Composer in your project, autoloading still works fine — just `require_once` this file once (e.g. from a service provider or bootstrap file) since it isn't PSR-4-mapped as its own package.
+For a manual installation, download [ipfly_sdk.php](ipfly_sdk.php) and replace the Composer autoloader in the examples with `require_once __DIR__ . '/ipfly_sdk.php';`. Use one installation method per application.
 
 ### Requirements
 
-- PHP 7.4 or later
+- PHP 7.4 or PHP 8.x with JSON and Filter enabled
 - The `curl` extension is **optional but recommended** — enables real parallel batch lookups and more precise timeouts. Without it, the SDK automatically falls back to PHP's built-in stream wrappers for single lookups and runs `batchLookup()` sequentially.
 - The `apcu` extension is **optional** — only needed if you choose `'storage' => 'apcu'` for the cache.
 
@@ -51,18 +42,16 @@ $client = new IPFlyClient('YOUR_TOKEN');
 
 ```php
 <?php
-require_once 'ipfly_sdk.php';
+require_once __DIR__ . '/vendor/autoload.php';
 
 use IPFly\IPFlyClient;
 use IPFly\IPFlyException;
 
-$client = new IPFlyClient('YOUR_TOKEN', [
-    'include' => 'security', // optional: request the security/ASN field set on every call
-]);
+$client = new IPFlyClient((string) getenv('IPFLY_TOKEN'));
 
 // Look up a specific IP
 $data = $client->lookup('8.8.8.8');
-echo $data['city'], ' ', $data['country_name'], ' ', $data['security']['is_vpn'] ? 'VPN' : 'not VPN', "\n";
+echo $data['country_name'] ?? 'Unknown', "\n";
 
 // Look up the caller's own IP (omit the ip argument)
 $me = $client->lookupSelf();
@@ -92,8 +81,8 @@ The second constructor argument is an options array: `new IPFlyClient($token, [.
 | `rate_limit` | `float` | `0` (unlimited) | Max requests/second this client will issue. |
 | `concurrency` | `int` | `6` | Default max parallel cURL handles for `batchLookup()`. |
 | `cache` | `array` | see below | Response cache settings (see next table). |
-| `debug` | `bool` | `false` | Write internal lifecycle events to `STDERR` (tokens are redacted). |
-| `on_request` | `callable` | `null` | `function(?string $ip, string $url): void` — fired right before a request is sent. |
+| `debug` | `bool` | `false` | Write internal lifecycle events to the PHP error log with the token redacted. |
+| `on_request` | `callable` | `null` | `function(?string $ip, string $url): void` — called before each request with the token masked in the URL. |
 | `on_response` | `callable` | `null` | `function(?string $ip, array $data, bool $fromCache): void` — fired after a successful lookup. |
 | `on_error` | `callable` | `null` | `function(?string $ip, IPFlyException $error): void` — fired when a lookup ultimately fails. |
 | `on_cache_hit` | `callable` | `null` | `function(?string $ip, array $data): void` — fired when a cached response is served instead of a network call. |
@@ -245,13 +234,17 @@ try {
 
 ---
 
+## Running the tests
+
+Run `composer install` and `composer test` from a source checkout. The suite starts a temporary HTTP fixture on loopback and uses a fake token. It consumes no IPFly quota.
+
 ## Examples
 
 ### Enriching a CSV of visitor IPs
 
 ```php
 <?php
-require_once 'ipfly_sdk.php';
+require_once __DIR__ . '/vendor/autoload.php';
 
 use IPFly\IPFlyClient;
 
@@ -283,7 +276,7 @@ foreach ($client->batchLookup($ips, 8) as $result) {
 ```php
 <?php
 // public/api/geo.php
-require_once __DIR__ . '/../../ipfly_sdk.php';
+require_once __DIR__ . '/../../vendor/autoload.php';
 
 use IPFly\IPFlyClient;
 use IPFly\IPFlyException;
