@@ -1,71 +1,87 @@
-# IPFly PHP SDK
+# IPFly PHP SDK · IP geolocation API
 
-A dependency-free PHP client for the [IPFly](https://ipfly.world) IP geolocation API. One file — it handles caching, retries, rate limiting, and parallel batch lookups for you.
+Use [IPFly](https://ipfly.world/) to look up a country, city, time zone or currency from an IPv4 or IPv6 address in PHP. Compare the suggested currency with the ones your shop supports. Offer an explicit choice when the code is unavailable, and preserve the customer's saved preference.
 
-- **Zero third-party dependencies** — uses the `curl` extension when available, falls back to PHP streams (`file_get_contents`) otherwise
-- **TTL + LRU caching** — in-process memory, a shared JSON file, or **APCu** (shared across PHP-FPM workers on the same server, no disk I/O)
-- **Resilient** — automatic retry with exponential backoff + jitter on network/5xx failures
-- **Real parallel batching** — `batchLookup()` uses `curl_multi` for genuine concurrency, not a sequential loop
-- **Client-side rate limiting** — a token-bucket limiter for long-running scripts and batch jobs
-- **Typed errors** — a single `IPFlyException` with `->getStatus()` and `->getErrorCode()`
-- **PHP 7.4+** — typed properties, arrow functions; no PHP 8-only syntax required
+**PHP 7.4 and 8.x · Composer · Optional cURL**
 
----
+[SDK guide](https://ipfly.world/sdk/php) · [Packagist](https://packagist.org/packages/ipfly/ipfly) · [PHP source](ipfly_sdk.php) · [API reference](https://ipfly.world/documentation) · [All five SDKs](https://github.com/ipflyworld/geolocation-api#choose-your-integration)
 
-## Where this SDK belongs
+[Quick example](#suggest-a-currency-at-checkout) · [Batch and bulk](#batch-and-bulk-lookups) · [API methods](#api) · [Errors](#error-handling)
 
-This client is meant to run **server-side** — in a web backend, a CLI script, a queue worker, a cron job. It is not meant to be shipped to a browser or a distributed client app where your API token could be extracted. If you need geolocation results in a frontend app, put this SDK behind your own endpoint and call that endpoint from the client (see the [Laravel/Slim proxy example](#examples) below), or use the IPFly JavaScript SDK with a domain-restricted token for prototyping.
-
----
-
-## Installation
-
-Install [ipfly/ipfly](https://packagist.org/packages/ipfly/ipfly) from your project directory.
+## Install
 
 ```bash
 composer require ipfly/ipfly
 ```
 
-Set `IPFLY_TOKEN` in your server environment with a key from the [IPFly dashboard](https://ipfly.world/billing/panel). Keep it out of source control. See the [PHP SDK guide](https://ipfly.world/sdk/php) for more examples.
+Save as `lookup.php` beside `vendor/`. Alternatively, copy [ipfly_sdk.php](ipfly_sdk.php) into your project and load it with `require_once __DIR__ . '/ipfly_sdk.php';` in place of Composer's autoloader.
 
-For a manual installation, download [ipfly_sdk.php](ipfly_sdk.php) and replace the Composer autoloader in the examples with `require_once __DIR__ . '/ipfly_sdk.php';`. Use one installation method per application.
+[Create a key](https://ipfly.world/billing/) and set `IPFLY_TOKEN` in the server environment. Never put the key in a browser bundle, mobile app or committed file. The API uses a query parameter for authentication. Keep request URLs, callback arguments and raw exceptions out of logs.
 
-### Requirements
-
-- PHP 7.4 or PHP 8.x with JSON and Filter enabled
-- The `curl` extension is **optional but recommended** — enables real parallel batch lookups and more precise timeouts. Without it, the SDK automatically falls back to PHP's built-in stream wrappers for single lookups and runs `batchLookup()` sequentially.
-- The `apcu` extension is **optional** — only needed if you choose `'storage' => 'apcu'` for the cache.
-
----
-
-## Quick start
+## Suggest a currency at checkout
 
 ```php
 <?php
-require_once __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php';
 
 use IPFly\IPFlyClient;
 use IPFly\IPFlyException;
 
-$client = new IPFlyClient((string) getenv('IPFLY_TOKEN'));
-
-// Look up a specific IP
-$data = $client->lookup('8.8.8.8');
-echo $data['country_name'] ?? 'Unknown', "\n";
-
-// Look up the caller's own IP (omit the ip argument)
-$me = $client->lookupSelf();
-echo "You appear to be in {$me['city']}\n";
-
-// Handle errors explicitly
 try {
-    $client->lookup('not-an-ip');
-} catch (IPFlyException $err) {
-    echo $err->getErrorCode(), ': ', $err->getMessage(), "\n";
+    $client = new IPFlyClient((string) getenv('IPFLY_TOKEN'));
+    $data = $client->lookup($argv[1] ?? '8.8.8.8');
+    $currency = $data['currency']['code'] ?? null;
+    echo in_array($currency, ['USD', 'CAD', 'EUR', 'INR'], true)
+        ? $currency : 'Choose currency';
+    echo PHP_EOL;
+} catch (IPFlyException $error) {
+    fwrite(STDERR, 'Lookup failed: ' . ($error->getStatus() ?? $error->getErrorCode()) . PHP_EOL);
+    exit(1);
 }
 ```
 
----
+Replace `8.8.8.8` with a public IPv4 address or try `2001:4860:4860::8888` for IPv6. Without an IP, the API looks up the caller's outbound address. For visitor geolocation, pass the IP your application obtains through its trusted proxy configuration.
+
+> [!TIP]
+> **SaaS integration**
+>
+> In Laravel, keep the key in server configuration. Use the trusted request IP, make the currency a suggestion and ask for the actual billing country. A network location is an estimate and cannot establish a tax address.
+
+## Batch and bulk lookups
+
+| Task | Approach |
+| --- | --- |
+| Reuse the SDK cache and handle results in input order | `$client->batchLookup($ips, 4)` runs individual lookups with bounded concurrency. |
+| Enrich up to 100 distinct IPs per HTTP request | [Bulk example](examples/bulk.php) sends JSON to `POST /api?bulk=true` and handles errors per row. |
+| Add network risk signals | `$client->lookup($ip, ['include' => 'security'])` requests optional data on eligible plans. Check for a missing `security` object before reading VPN or proxy flags. |
+
+### Run from a clone
+
+From a clone, run `composer install` and `composer test`. The SDK can use PHP streams for sequential lookups. Install `ext-curl` to run the bulk example or use parallel SDK requests.
+
+```bash
+php examples/lookup.php
+php examples/bulk.php
+```
+
+[Single IP example](examples/lookup.php) · [Bulk POST example](examples/bulk.php) · [Configuration](#configuration-reference) · [Error handling](#error-handling)
+
+Both examples use your IPFly quota. A batch of 20 successful addresses uses 20 lookups even if a filter returns only five rows. Check `successful` and `matched` separately. Pause on HTTP 429 and review your usage before resuming.
+
+### Customize the REST response
+
+The [bulk example](examples/bulk.php) uses `fields=ip,country_code2`, `format=array` and `meta=true`. Edit its **HTTP query** to try the following options. The SDK's client methods have their own documented option sets.
+
+| Goal | REST query parameters |
+| --- | --- |
+| Get a local time zone and currency | `fields=time_zone.name,currency.code` |
+| Omit a hostname and keep empty coordinate keys | `exclude=hostname&mask=latitude,longitude` |
+| Export a flat report | `fields=ip,city,currency.code&flat=true&compact=true` |
+| Keep US rows in a batch | `fields=ip,country_code2&match=country_code2:US` |
+
+With `flat=true`, read `currency.code` as one literal key. Without it, read `code` inside `currency`. Field selection depends on the plan. Treat IP location as approximate and let users override inferred defaults.
+
+[Bulk API](https://ipfly.world/documentation#bulk) · [IP to location fields](https://ipfly.world/documentation#response-filtering) · [ASN and company data](https://ipfly.world/documentation#field-groups) · [Status codes](https://ipfly.world/documentation#errors)
 
 ## Configuration reference
 
@@ -104,7 +120,7 @@ The second constructor argument is an options array: `new IPFlyClient($token, [.
 - `'apcu'` — shared in-memory cache across PHP-FPM workers on the same machine, no disk I/O. The best choice for a typical web app, if the `apcu` extension is installed.
 
 ```php
-$client = new IPFlyClient('YOUR_TOKEN', [
+$client = new IPFlyClient((string) getenv('IPFLY_TOKEN'), [
     'cache' => ['storage' => 'apcu', 'ttl' => 3600],
 ]);
 ```
@@ -167,20 +183,20 @@ is_valid_ip('not-an-ip');             // false
 
 ## Response shape
 
-Successful lookups return the same JSON structure the IPFly API returns, unchanged, as a PHP associative array — see the [IPFly API docs](https://ipfly.world) for the full field reference. Shape depends on your plan and the `include` value requested (`security` and ASN/company fields require Pro or higher).
+Successful lookups return the same JSON structure the IPFly API returns, unchanged, as a PHP associative array — see the [IPFly API docs](https://ipfly.world/documentation) for the full field reference. ASN and company data depend on your plan. Security requires an eligible key and `include=security`.
 
 ```php
-[
+$example = [
     'ip' => '8.8.8.8',
     'hostname' => 'dns.google',
     'country_name' => 'United States',
     'city' => 'Mountain View',
     'latitude' => '37.4056',
     'longitude' => '-122.0775',
-    'time_zone' => ['name' => 'America/New_York', /* ... */],
+    'time_zone' => ['name' => 'America/Los_Angeles', /* ... */],
     'asn' => ['asn' => 'AS15169', 'name' => 'Google LLC', /* ... */],
     'security' => ['is_vpn' => false, 'is_tor' => false, /* ... */],
-]
+];
 ```
 
 ---
@@ -202,24 +218,24 @@ All failures throw `IPFly\IPFlyException`, a `RuntimeException` subclass with:
 | `INVALID_IP` | The IP string failed local validation before any request was sent. |
 | `TIMEOUT` | The request exceeded `timeout`. |
 | `NETWORK_ERROR` | The request failed before a response was received (offline, DNS, connection refused, etc). |
-| `HTTP_ERROR` / server-provided code | The API responded with a non-2xx status. Check `getStatus()` (401 = bad token, 403 = plan/permission issue, 404 = private/bogon IP, 429/5xx = retry-worthy). |
+| `HTTP_ERROR` / server-provided code | The API responded with a non-2xx status. Check `getStatus()` (403 indicates an access problem, 429 indicates a usage limit). |
 | `BAD_RESPONSE` | The server responded but the body wasn't valid JSON, or the response was empty. |
 
 ```php
 use IPFly\IPFlyClient;
 use IPFly\IPFlyException;
 
-$client = new IPFlyClient('YOUR_TOKEN');
+$client = new IPFlyClient((string) getenv('IPFLY_TOKEN'));
 
 try {
     $client->lookup('8.8.8.8');
 } catch (IPFlyException $err) {
     if ($err->getErrorCode() === 'TIMEOUT') {
         // retry later, log, fall back to a default
-    } elseif ($err->getStatus() === 401) {
-        // token is invalid — surface a config error, don't retry
+    } elseif ($err->getStatus() === 403) {
+        // check token and access restrictions — surface a config error, don't retry
     }
-    error_log($err->getMessage());
+    error_log($err->getErrorCode());
 }
 ```
 
@@ -230,7 +246,7 @@ try {
 - **Caching** avoids re-querying the same IP within the TTL window. Use `'apcu'` storage for a typical PHP-FPM web app so the cache is actually shared across requests, not reset every time (unlike `'memory'`, which only lives for one process/request).
 - **Parallel batching**: `batchLookup()` uses `curl_multi` so N IPs don't cost N × round-trip-time — they're bounded by `concurrency` concurrent connections instead. Failed requests are retried individually within the same batch, respecting the retry/backoff settings.
 - **Rate limiting** is a courtesy limiter on the client side — it smooths bursts (e.g. a bulk-enrichment script) so you don't blow through your plan's requests/second in a tight loop.
-- **Retries** only apply to transient failures (network errors, timeouts, `5xx`). A `401`/`403`/`404` fails fast since retrying won't fix a bad token or a private IP.
+- **Retries** only apply to transient failures (network errors, timeouts, `5xx`). A 4xx response fails fast since retrying won't fix a bad token or a private IP.
 
 ---
 
@@ -239,6 +255,8 @@ try {
 Run `composer install` and `composer test` from a source checkout. The suite starts a temporary HTTP fixture on loopback and uses a fake token. It consumes no IPFly quota.
 
 ## Examples
+
+For public routes, configure trusted proxies, rate limits and access controls before deployment. Keep cache files outside the web root. Return only the fields needed by your UI.
 
 ### Enriching a CSV of visitor IPs
 
@@ -254,10 +272,12 @@ $client = new IPFlyClient(getenv('IPFLY_TOKEN'), [
 
 $ips = [];
 if (($handle = fopen('visitors.csv', 'r')) !== false) {
-    $header = fgetcsv($handle);
+    $header = fgetcsv($handle, 0, ',', '"', '');
+    if ($header === false) throw new RuntimeException('Empty file');
     $ipCol = array_search('ip', $header, true);
-    while (($row = fgetcsv($handle)) !== false) {
-        $ips[] = $row[$ipCol];
+    if ($ipCol === false) throw new RuntimeException('Missing ip column');
+    while (($row = fgetcsv($handle, 0, ',', '"', '')) !== false) {
+        if (isset($row[$ipCol])) $ips[] = $row[$ipCol];
     }
     fclose($handle);
 }
@@ -282,15 +302,15 @@ use IPFly\IPFlyClient;
 use IPFly\IPFlyException;
 
 $client = new IPFlyClient(getenv('IPFLY_TOKEN'));
-$ip = $_GET['ip'] ?? $_SERVER['REMOTE_ADDR'];
+$ip = $_SERVER['REMOTE_ADDR'];
 
 header('Content-Type: application/json');
 
 try {
-    echo json_encode($client->lookup($ip, ['include' => 'security']));
+    echo json_encode(['country' => $client->lookup($ip)['country_code2'] ?? null]);
 } catch (IPFlyException $err) {
     http_response_code($err->getStatus() ?: 502);
-    echo json_encode(['error' => $err->getErrorCode(), 'message' => $err->getMessage()]);
+    echo json_encode(['error' => $err->getErrorCode()]);
 }
 ```
 
@@ -316,11 +336,11 @@ class GeoController extends Controller
 
         try {
             return response()->json(
-                $client->lookup($request->query('ip') ?? $request->ip(), ['include' => 'security'])
+                ['country' => $client->lookup($request->ip())['country_code2'] ?? null]
             );
         } catch (IPFlyException $err) {
             return response()->json(
-                ['error' => $err->getErrorCode(), 'message' => $err->getMessage()],
+                ['error' => $err->getErrorCode()],
                 $err->getStatus() ?: 502
             );
         }
@@ -334,4 +354,4 @@ Your frontend (browser JS, mobile app, etc.) calls your own `/api/geo` route —
 
 ## License
 
-MIT — use it, fork it, ship it.
+[MIT](LICENSE)
